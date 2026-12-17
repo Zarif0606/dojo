@@ -20,7 +20,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse  # noqa:
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 
-from . import db, llm, research, tts_azure, tts_local, worlds  # noqa: E402
+from . import db, llm, research, tts_azure, tts_cache, tts_eleven, tts_local, worlds  # noqa: E402
 from .typo import clean, clean_list, smart  # noqa: E402
 from .prompts import (LABELS, MOODS, coach_system, director_system, meters_of,  # noqa: E402
                       persona_system, transcript_text)
@@ -224,8 +224,8 @@ class ReactIn(BaseModel):
 
 @app.get("/api/config")
 def config():
-    return {"provider": llm.PROVIDER, "research": research.enabled(), "examples": worlds.EXAMPLES, "voice": "kokoro" if (tts_azure.ENABLED or tts_local.ENABLED) else "browser",
-            "voice_name": "Azure neural" if tts_azure.ENABLED else "Kokoro"}
+    return {"provider": llm.PROVIDER, "research": research.enabled(), "examples": worlds.EXAMPLES, "voice": "kokoro" if (tts_eleven.ENABLED or tts_azure.ENABLED or tts_local.ENABLED) else "browser",
+            "voice_name": "ElevenLabs" if tts_eleven.ENABLED else "Azure neural" if tts_azure.ENABLED else "Kokoro"}
 
 
 @app.get("/api/worlds")
@@ -274,19 +274,31 @@ def _speakable(text: str) -> str:
 @app.post("/api/sessions/{sid}/tts")
 def session_tts(sid: int, body: TtsIn):
     """Audio for one line of the character in this conversation, in their own voice. 404 means the browser voice is used instead."""
-    if not (tts_azure.ENABLED or tts_local.ENABLED):
+    if not (tts_eleven.ENABLED or tts_azure.ENABLED or tts_local.ENABLED):
         raise HTTPException(404, "No neural voice is installed")
     session = db.get(sid)
     if not session:
         raise HTTPException(404, "Session not found")
     mood = body.mood if body.mood in MOODS else "neutral"
-    try:
-        if tts_azure.ENABLED:
-            return Response(tts_azure.speak(session["persona"], _speakable(body.text), mood), media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
-        audio = tts_local.speak(session["persona"], _speakable(body.text), mood)
-    except (tts_local.LocalTTSError, tts_azure.AzureTTSError) as e:
-        raise HTTPException(502, str(e))
-    return Response(audio, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+    persona, text = session["persona"], _speakable(body.text)
+    hit = tts_cache.get(persona["id"], mood, text)
+    if hit:
+        return Response(hit[0], media_type=hit[1], headers={"Cache-Control": "no-store", "X-Voice-Cache": "hit"})
+    # Best voice first; each one that fails or runs out of allowance hands over to the next.
+    engines = [(tts_eleven.ENABLED, tts_eleven.speak, "audio/mpeg"), (tts_azure.ENABLED, tts_azure.speak, "audio/mpeg"),
+               (tts_local.ENABLED, tts_local.speak, "audio/wav")]
+    err = "No neural voice is available"
+    for enabled, speak, media in engines:
+        if not enabled:
+            continue
+        try:
+            audio = speak(persona, text, mood)
+        except (tts_eleven.ElevenTTSError, tts_azure.AzureTTSError, tts_local.LocalTTSError) as e:
+            err = str(e)
+            continue
+        tts_cache.put(persona["id"], mood, text, audio, media)
+        return Response(audio, media_type=media, headers={"Cache-Control": "no-store"})
+    raise HTTPException(502, err)
 
 
 @app.get("/api/model-stats")

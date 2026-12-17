@@ -41,6 +41,9 @@ VOICES = {
 }
 NEAREST = {"scotland": "gb", "nz": "au", "za": "gb"}  # accents Azure has no voice for map to the closest one
 
+STYLE = {"happy": "cheerful", "annoyed": "unfriendly", "skeptical": "unfriendly", "confused": "hesitant", "thinking": "hesitant", "interested": "friendly"}
+PITCH = {"happy": "+4%", "annoyed": "-3%", "skeptical": "-2%", "confused": "+2%", "thinking": "-2%"}
+
 _lock = threading.Lock()
 _month = ""
 chars_used = 0
@@ -98,8 +101,12 @@ def speak(p: dict, text: str, mood: str = "neutral") -> bytes:
     if not text:
         raise AzureTTSError("Nothing to say.")
     voice = voice_for(p, _count(len(text), HD and _key(p) in HD_VOICES))
-    ssml = (f"<speak version='1.0' xml:lang='en-US'><voice name='{voice}'><prosody rate='{_rate(p, mood)}'>"
-            f"{escape(text)}</prosody></voice></speak>")
+    body = escape(text).replace("...", "<break time='350ms'/>").replace("… ", "<break time='350ms'/>")
+    body = f"<prosody rate='{_rate(p, mood)}' pitch='{PITCH.get(mood, '+0%')}'>{body}</prosody>"
+    style = STYLE.get(mood)
+    if style and "DragonHD" not in voice:  # voices that don't know a style ignore the tag
+        body = f"<mstts:express-as style='{style}'>{body}</mstts:express-as>"
+    ssml = f"<speak version='1.0' xml:lang='en-US' xmlns:mstts='http://www.w3.org/2001/mstts'><voice name='{voice}'>{body}</voice></speak>"
     try:
         r = httpx.post(f"https://{REGION}.tts.speech.microsoft.com/cognitiveservices/v1", content=ssml.encode(), timeout=20,
                        headers={"Ocp-Apim-Subscription-Key": KEY, "Content-Type": "application/ssml+xml",

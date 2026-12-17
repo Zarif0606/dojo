@@ -11,3 +11,5 @@ founder/
 .claude/
 .voice-venv
 data/kokoro
+
+data/tts_cache/
